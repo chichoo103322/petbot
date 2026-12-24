@@ -49,6 +49,7 @@ import com.petbot.app.ui.components.AiDiagnoseDialog
 import com.petbot.app.ui.components.BluetoothControlPanel
 import com.petbot.app.ui.components.CameraViewport
 import com.petbot.app.ui.components.EventCard
+import com.petbot.app.ui.components.RobotRecognitionPanel
 import com.petbot.app.ui.theme.CoralPrimary
 import com.petbot.app.ui.theme.TextPrimary
 import com.petbot.app.ui.theme.TextSecondary
@@ -227,6 +228,10 @@ fun LiveMonitorScreen(
                 }
             }
         )
+
+        if (useLiveStream) {
+            RobotRecognitionPanel(host = piIp, port = piPort.toIntOrNull() ?: 8080)
+        }
 
         // 3. 最新一条健康动态速览（点击可直达详情）
         if (latestAlert != null) {

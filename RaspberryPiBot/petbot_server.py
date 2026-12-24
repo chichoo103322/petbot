@@ -10,12 +10,13 @@ import threading
 from contextlib import ExitStack
 from importlib import import_module
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, url_for
 from waitress import create_server
 
 from camera import CameraManager
 from motor_controller import MotorController
 from pet_follower import PetFollowController
+from recognition import demo_detector
 
 logger = logging.getLogger("PetBot.Server")
 
@@ -168,6 +169,34 @@ def create_app(camera, dispatcher, follower, bt_server, stopping, command_token=
             bluetooth_spp_active=bt_server.is_active,
         )
 
+    @app.get("/api/recognition/latest")
+    def latest_recognition():
+        status, result = follower.recognition.latest()
+        payload = None
+        if result is not None:
+            x, y, width, height = result.detection.bbox
+            payload = {
+                "id": result.id,
+                "captured_at": result.captured_at.isoformat(timespec="milliseconds"),
+                "source": follower.recognition.source,
+                "label": result.detection.label,
+                "confidence": result.detection.confidence,
+                "bbox": {"x": x, "y": y, "width": width, "height": height},
+                "frame_width": result.frame_width,
+                "frame_height": result.frame_height,
+                "image_url": url_for("recognition_image", result_id=result.id),
+            }
+        response = jsonify(status=status, result=payload)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/recognition/<result_id>/image")
+    def recognition_image(result_id):
+        jpeg = follower.recognition.image(result_id)
+        if jpeg is None:
+            return jsonify(error="recognition_image_not_found"), 404
+        return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.post("/cmd")
     def http_command():
         if not command_token:
@@ -224,13 +253,14 @@ def main() -> None:
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
     try:
-        detector = load_detector(args.detector) if args.detector else None
+        demo = args.mock and not args.detector
+        detector = load_detector(args.detector) if args.detector else demo_detector if demo else None
         with ExitStack() as resources:
             camera = CameraManager("mock" if args.mock else args.camera_source, args.camera)
             resources.callback(camera.release)
             motor = MotorController(simulate=not args.gpio)
             resources.callback(motor.cleanup)
-            follower = PetFollowController(motor, camera.get_sample, detector)
+            follower = PetFollowController(motor, camera.get_sample, detector, demo=demo)
             resources.callback(follower.shutdown)
             dispatcher = CommandDispatcher(motor, follower)
             bt_server = BluetoothSppServer(dispatcher, args.bt_channel, not (args.mock or args.no_bluetooth))

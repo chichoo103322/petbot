@@ -3,17 +3,18 @@
 import logging
 import threading
 import time
-from typing import Callable, Optional, Tuple
+from typing import Callable, Mapping, Optional, Tuple, Union
 
 import cv2
 import numpy as np
 
+from camera import CameraSample
 from motor_controller import MotorController
+from recognition import Detection, RecognitionResults
 
 logger = logging.getLogger("PetBot.Follower")
 TargetBox = Tuple[int, int, int, int]
-Detector = Callable[[np.ndarray], Optional[TargetBox]]
-CameraSample = Tuple[float, np.ndarray]
+Detector = Callable[[np.ndarray], Optional[Union[TargetBox, Mapping[str, object]]]]
 
 
 class MotionDetector:
@@ -47,11 +48,17 @@ class PetFollowController:
         motor: MotorController,
         get_sample: Callable[[], Optional[CameraSample]],
         detector: Optional[Detector] = None,
+        *,
+        demo: bool = False,
     ):
         self.motor = motor
         self.get_sample = get_sample
         self.detector = detector
-        self.mode = "model" if detector is not None else "motion_demo" if motor.simulate else "disabled"
+        if detector is not None:
+            self.mode = "recognition_demo" if demo else "model"
+        else:
+            self.mode = "motion_demo" if motor.simulate else "disabled"
+        self.recognition = RecognitionResults(self.mode if detector is not None else None)
         self._enabled = False
         self._generation = 0
         self._target = None
@@ -93,47 +100,54 @@ class PetFollowController:
             worker.join(timeout=1)
 
     def _detect_loop(self) -> None:
-        generation = None
+        motion_generation = None
         last_frame = None
         detector = self.detector
         failed = False
         while not self._stop.wait(0.2):
             with self._lock:
-                active_generation = self._generation if self._enabled else None
-            if active_generation is None:
-                continue
-            if generation != active_generation:
-                generation = active_generation
-                last_frame = None
-                detector = self.detector or MotionDetector()
+                generation = self._generation if self._enabled else None
+            if self.detector is None:
+                if generation is None:
+                    continue
+                if motion_generation != generation:
+                    motion_generation = generation
+                    last_frame = None
+                    detector = MotionDetector()
 
             sample = self.get_sample()
-            if sample is None or sample[0] == last_frame:
+            if sample is None:
+                if self.detector is not None:
+                    self.recognition.update("camera_unavailable")
                 continue
-            captured_at, frame = sample
-            last_frame = captured_at
+            if sample.monotonic_time == last_frame:
+                continue
+            last_frame = sample.monotonic_time
             try:
-                box = detector(frame.copy())
-                action = self._action_for(box, frame.shape[:2])
+                shape = sample.frame.shape[:2]
+                detection = Detection.from_output(detector(sample.frame.copy()), shape)
+                action = self._action_for(detection.bbox if detection else None, shape)
+                if self.detector is not None:
+                    self.recognition.publish(sample, detection)
                 failed = False
             except Exception:
                 if not failed:
                     logger.exception("视觉检测失败，底盘停止跟随移动")
                 failed = True
                 action = "STOP"
+                if self.detector is not None:
+                    self.recognition.update("detector_error")
 
             with self._lock:
                 if self._enabled and generation == self._generation:
-                    self._target = (captured_at, action)
+                    self._target = (sample.monotonic_time, action)
 
     @staticmethod
     def _action_for(box: Optional[TargetBox], shape: Tuple[int, int]) -> str:
         if box is None:
             return "STOP"
-        x, y, width, height = box
+        x, _, width, height = box
         frame_height, frame_width = shape
-        if not (0 <= x < x + width <= frame_width and 0 <= y < y + height <= frame_height):
-            return "STOP"
         offset = (2 * x + width - frame_width) / frame_width
         if offset < -0.22:
             return "TURN_LEFT"

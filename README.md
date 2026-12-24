@@ -1,6 +1,6 @@
 # 萌宠巡护 PetBot
 
-PetBot 是一套宠物看护机器人软件。Android App 通过局域网看实时画面、抓拍，通过蓝牙 SPP 遥控底盘。树莓派服务统一采集摄像头画面，并可把同一份画面交给本地视觉模型做宠物跟随。
+PetBot 是一套宠物看护机器人软件。Android App 通过局域网看实时画面、抓拍和接收识别结果，通过蓝牙 SPP 遥控底盘。树莓派从摄像头取帧，把识别结果和对应原图发给 App，并为宠物跟随提供目标位置。
 
 | 目录 | 用途 |
 | --- | --- |
@@ -16,7 +16,7 @@ python3 -m venv .venv
 .venv/bin/python petbot_server.py --mock
 ```
 
-打开 [运行状态](http://127.0.0.1:8080/status)、[实时视频](http://127.0.0.1:8080/video_feed) 或 [抓拍](http://127.0.0.1:8080/snapshot)。
+打开 [模拟识别结果](http://127.0.0.1:8080/api/recognition/latest)、[实时视频](http://127.0.0.1:8080/video_feed) 或 [抓拍](http://127.0.0.1:8080/snapshot)。
 
 ## 部署分工
 

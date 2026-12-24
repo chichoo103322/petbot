@@ -1,14 +1,30 @@
 """摄像头采集和 JPEG 编码，视频流、抓拍和跟随共享最新一帧。"""
 
+from __future__ import annotations
+
 import logging
 import threading
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import cv2
 import numpy as np
 
 logger = logging.getLogger("PetBot.Camera")
+
+
+@dataclass(frozen=True)
+class CameraSample:
+    monotonic_time: float
+    captured_at: datetime
+    frame: np.ndarray
+
+
+def encode_jpeg(frame: np.ndarray, quality: int) -> bytes | None:
+    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return encoded.tobytes() if ok else None
 
 
 class CameraManager:
@@ -69,8 +85,11 @@ class CameraManager:
         try:
             while not self._stop.is_set():
                 frame = self._read_frame()
+                sample = None
+                if frame is not None:
+                    sample = CameraSample(time.monotonic(), datetime.now(timezone.utc), frame)
                 with self._lock:
-                    self._sample = None if frame is None else (time.monotonic(), frame)
+                    self._sample = sample
                 self._stop.wait(0.1 if frame is None or self.source == "mock" else 0.03)
         except Exception:
             logger.exception("摄像头采集失败")
@@ -79,10 +98,10 @@ class CameraManager:
                 self._sample = None
             self._resources.close()
 
-    def get_sample(self):
+    def get_sample(self) -> CameraSample | None:
         with self._lock:
             sample = self._sample
-        if sample is None or time.monotonic() - sample[0] > self.MAX_FRAME_AGE:
+        if sample is None or time.monotonic() - sample.monotonic_time > self.MAX_FRAME_AGE:
             return None
         return sample
 
@@ -90,21 +109,15 @@ class CameraManager:
         sample = self.get_sample()
         if sample is None:
             return None
-        captured_at, frame = sample
         if not stream:
-            return self._encode(frame, 90)
+            return encode_jpeg(sample.frame, 90)
         with self._jpeg_lock:
-            if self._stream_jpeg is None or self._stream_jpeg[0] < captured_at:
-                jpeg = self._encode(frame, 75)
+            if self._stream_jpeg is None or self._stream_jpeg[0] < sample.monotonic_time:
+                jpeg = encode_jpeg(sample.frame, 75)
                 if jpeg is None:
                     return None
-                self._stream_jpeg = (captured_at, jpeg)
+                self._stream_jpeg = (sample.monotonic_time, jpeg)
             return self._stream_jpeg
-
-    @staticmethod
-    def _encode(frame: np.ndarray, quality: int):
-        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
-        return encoded.tobytes() if ok else None
 
     def release(self) -> None:
         self._stop.set()

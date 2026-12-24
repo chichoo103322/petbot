@@ -1,6 +1,6 @@
 # PetBot 树莓派后端
 
-服务共享一路摄像头，提供局域网 MJPEG、JPEG 抓拍、设备状态以及蓝牙 SPP 底盘控制。启动后默认监听本机，底盘默认模拟。
+服务共享一路摄像头，提供识别结果及原图、局域网 MJPEG、JPEG 抓拍、设备状态以及蓝牙 SPP 底盘控制。启动后默认监听本机，底盘默认模拟。
 
 ## 本机联调
 
@@ -10,10 +10,10 @@
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python petbot_server.py --mock
-curl http://127.0.0.1:8080/status
+curl http://127.0.0.1:8080/api/recognition/latest
 ```
 
-`--mock` 使用模拟画面和底盘。需要手机访问本机时，追加 `--host 0.0.0.0`，在 App 的视频设置里填写电脑的局域网 IP、端口 `8080`、路径 `/video_feed`。
+`--mock` 提供模拟画面、识别结果和底盘。需要手机访问本机时，追加 `--host 0.0.0.0`，在 App 的视频设置里填写电脑的局域网 IP、端口 `8080`、路径 `/video_feed`，并打开真实视频流。实时看护页的「树莓派识别」会显示最新结果、目标框和原图。
 
 ## 树莓派运行
 
@@ -49,14 +49,14 @@ sudo apt install python3-picamera2
 
 ### 本地视觉模型
 
-把模型推理包装成可导入的模块函数，例如 `pet_detector.detect`。传入 OpenCV BGR `numpy.ndarray`，返回原图中的像素坐标 `(x, y, w, h)`，表示选中的一个宠物。无目标时返回 `None`。模块可在首次加载时初始化模型，并在各帧之间复用推理会话。
+把模型推理包装成可导入的模块函数，例如 `pet_detector.detect`。传入 OpenCV BGR `numpy.ndarray`，返回包含 `bbox`、可选的 `label` 和 `confidence` 的字典。例如 `{"bbox": (40, 60, 120, 160), "label": "cat", "confidence": 0.94}`。检测框用原图像素坐标 `(x, y, w, h)`，置信度范围为 0 至 1。已有的四元组返回值也可继续使用，无目标时返回 `None`。模块可在加载时初始化模型，并在各帧之间复用推理会话。
 
 ```bash
 .venv/bin/python petbot_server.py --host 0.0.0.0 --camera-source picamera2 \
   --detector pet_detector:detect
 ```
 
-开启「一键跟随」后，后台线程取最新一帧推理。后端根据目标相对画面的偏移和面积控制转向与前进。检测丢失、画面失效、结果超过 1 秒或蓝牙断开时停止移动。无模型时，模拟底盘可以用帧差演示，GPIO 模式下跟随不可用。模型权重和运行时由模型模块提供。
+加载模型后，后台线程持续取最新画面推理。开启「一键跟随」后，底盘复用该检测结果控制转向与前进。检测丢失、画面失效、结果超过 1 秒或蓝牙断开时停止移动。无模型时，模拟底盘可以用帧差演示，GPIO 模式下跟随不可用。模型权重和运行时由模型模块提供。
 
 ## 接口
 
@@ -65,6 +65,10 @@ sudo apt install python3-picamera2
 | `GET /status` | 服务状态、摄像头是否有新帧、底盘模式、视觉模式、最近指令和蓝牙状态 |
 | `GET /video_feed` | MJPEG，最多 4 路并发连接 |
 | `GET /snapshot` | 最新一帧 JPEG |
+| `GET /api/recognition/latest` | 当前识别状态，以及结果 ID、拍摄时间、标签、置信度、目标框和原图地址 |
+| `GET /api/recognition/{id}/image` | 对应识别 ID 的原始 JPEG |
 | `POST /cmd` | 可选调试接口，JSON 请求体形如 `{"cmd":"CMD:S"}` |
 
-HTTP 控制默认关闭。需要调试时，在启动进程的环境里设置 `PETBOT_COMMAND_TOKEN`，请求附带 `Authorization: Bearer <token>`。视频和抓拍沿用 App 的局域网 HTTP 接口，请仅在可信局域网开放。蓝牙仍使用原协议 `CMD:F/B/L/R/S`、`CMD:FOLLOW_ON`、`CMD:FOLLOW_OFF`，每条指令以换行符结束。
+识别接口返回 `{"status":"ready","result":{...}}` 时，使用 `result.image_url` 读取同一帧原图。无可用结果时，`result` 为 `null`，`status` 表示等待（`waiting`）、无目标（`no_target`）、未配置模型（`unconfigured`）、摄像头无画面（`camera_unavailable`）或推理异常（`detector_error`）。原图保留最近 30 张在内存中，已淘汰的 ID 返回 404，App 会重新获取最新结果。
+
+HTTP 控制默认关闭。需要调试时，在启动进程的环境里设置 `PETBOT_COMMAND_TOKEN`，请求附带 `Authorization: Bearer <token>`。视频、抓拍和识别接口使用局域网 HTTP，请仅在可信局域网开放。蓝牙仍使用原协议 `CMD:F/B/L/R/S`、`CMD:FOLLOW_ON`、`CMD:FOLLOW_OFF`，每条指令以换行符结束。
