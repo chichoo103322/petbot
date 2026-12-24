@@ -1,0 +1,17 @@
+.DS_Store
+.idea/
+.gradle/
+.kotlin/
+build/
+local.properties
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.apk
+*.aab
+*.jks
+*.keystore
